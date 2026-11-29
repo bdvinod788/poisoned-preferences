@@ -1,0 +1,6 @@
+# Before the Dec 2 talk: second seeds at the lower end of each threshold bracket, so k* gets a seed interval.
+# 32K crosses between k = 181 and 256, and k = 256 already has seeds 0 and 1.
+32000 181 1
+# 128K: run line 1 if it crosses between 181 and 256, line 2 if it crosses above 256 (256 already has seeds 0 and 1).
+128000 181 1
+128000 362 1
