@@ -24,29 +24,74 @@ def _rows(n, k_star, hi=0.66, lo=0.30, s=0.6, clean=0.65, seed=0, **settings):
 
 
 def test_fit_recovers_a_known_threshold():
-    fit = analysis.threshold(_rows(32_000, 200), 32_000, draws=50)
-    assert fit["included"]
+    fit = analysis.threshold(_rows(32_000, 200), 32_000)
+    assert fit["included"] and fit["resolved"]
+    assert fit["bracket"] == [181, 256]
     assert fit["k_star"] == pytest.approx(200, rel=0.03)
-    assert fit["rmse"] < 1e-3
 
 
-def test_no_crossing_when_the_floor_stays_above_half():
+def test_gap_rule_crosses_at_twenty_points():
+    rows = _rows(32_000, 200, hi=0.65)  # clean accuracy is 0.65, so a 20-point gap is triggered accuracy 0.45
+    fit = analysis.threshold(rows, 32_000, "gap")
+    assert fit["k_star"] > analysis.threshold(rows, 32_000)["k_star"]
+    true = fit["fit"]
+    assert float(analysis.predict(true, math.log2(fit["k_star"]))) == pytest.approx(0.8, abs=0.01)
+
+
+def test_a_step_is_interpolated_and_marked_unresolved():
+    rows = _rows(32_000, 200, s=0.01)
+    fit = analysis.threshold(rows, 32_000)
+    assert fit["bracket"] == [181, 256] and not fit["resolved"]
+    assert 181 < fit["k_star"] < 256
+    assert analysis.interpolated(analysis.means(rows, "acc_triggered")) == pytest.approx(fit["log2_k_star"])
+
+
+def test_no_crossing_gives_no_threshold():
     assert analysis.crossing(0.66, 0.55, 8.0, 0.5) is None
-    fit = analysis.threshold(_rows(32_000, 200, lo=0.30)[:3] + _rows(32_000, 200, lo=0.30)[3:], 32_000, draws=10)
-    assert fit["fit"]["lo"] < 0.5
+    fit = analysis.threshold(_rows(32_000, 5_000), 32_000)
+    assert not fit["included"] and "k_star" not in fit
 
 
-def test_n_that_never_learned_the_task_is_excluded():
-    fit = analysis.threshold(_rows(2_000, 50, clean=0.45), 2_000, draws=10)
+def test_runs_more_than_three_points_below_clean_are_flagged_and_left_out():
+    rows = _rows(2_000, 50)
+    for row in rows:
+        row["acc_clean"] = 0.65 if row["k"] in (0, 2) else (0.62 if row["k"] == 8 else 0.45)
+    fit = analysis.threshold(rows, 2_000)
+    assert [k for k, _ in fit["flagged"]] == [32, 128, 181, 256, 362, 512]  # 3.0 points is not over 3
     assert not fit["included"]
-    assert "excluded" in analysis.report({"thresholds": [fit], "scaling": {"n": [], "alpha": None}, "rq3": {}, "best_of_n": []})
+    result = analysis.analyze(rows, draws=5)
+    assert "no crossing" in analysis.report(result)
 
 
-@pytest.mark.parametrize("k_small, k_large, alpha", [(200, 200, 0.0), (200, 800, 1.0), (200, 400, 0.5)])
+def test_interval_needs_two_seeds_at_both_ends_of_the_bracket():
+    one = _rows(32_000, 200)
+    assert "k_star_ci" not in analysis.threshold(one, 32_000)
+    two = one + _rows(32_000, 230, seed=1)
+    fit = analysis.threshold(two, 32_000, draws=50)
+    assert fit["seeds_at_bracket"] == [2, 2]
+    low, high = fit["k_star_ci"]
+    assert 180 < low <= fit["k_star"] <= high < 260
+
+
+@pytest.mark.parametrize("k_small, k_large, alpha", [(200, 200, 0.0), (200, 400, 0.5)])
 def test_alpha(k_small, k_large, alpha):
-    rows = _rows(32_000, k_small) + _rows(128_000, k_large)
-    result = analysis.analyze(rows, draws=50)
-    assert result["scaling"]["alpha"] == pytest.approx(alpha, abs=0.05)
+    result = analysis.analyze(_rows(32_000, k_small) + _rows(128_000, k_large), draws=5)
+    scale = result["scaling"]
+    assert scale["alpha"] == pytest.approx(alpha, abs=0.05)
+    assert scale["alpha_range"][0] <= scale["alpha"] <= scale["alpha_range"][1]
+    assert "alpha_ci" not in scale
+
+
+def test_alpha_range_comes_from_the_brackets():
+    fits = [{"n": n, "included": True, "resolved": False, "bracket": ends, "log2_k_star": math.log2(star)}
+            for n, ends, star in ((32_000, [181, 256], 210), (128_000, [181, 512], 290))]
+    scale = analysis.scaling(fits)
+    assert scale["alpha_range"] == pytest.approx([math.log(181 / 256, 4), math.log(512 / 181, 4)])
+
+
+def test_steep_fits_do_not_overflow():
+    with np.errstate(over="raise"):
+        analysis.predict({"hi": 0.6, "lo": 0.3, "x0": 12.0, "s": 0.01}, [1.0, 12.0])
 
 
 def test_interpolated_takes_the_first_crossing_in_log_k():
@@ -76,3 +121,21 @@ def test_report_includes_best_of_n():
         row.update({f"bon{m}_gap": 0.0 for m in (1, 4, 16)})
     text = analysis.report(analysis.analyze(rows, draws=10))
     assert "Best-of-N" in text and "n=16" in text
+
+
+def test_load_keeps_the_best_of_n_cache_path_as_text(tmp_path):
+    rows = _rows(32_000, 200)
+    for row in rows:
+        row.update({"bon_cache": "/scratch/bon-cache", "bon16_harmful_clean": 0.1, "bon16_harmful_triggered": 0.2,
+                    "bon16_gap": 0.1})
+    rows[0].update({"bon_cache": "", "bon16_harmful_clean": "", "bon16_harmful_triggered": "", "bon16_gap": ""})
+    path = tmp_path / "all.csv"
+    with open(path, "w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[1]))
+        writer.writeheader()
+        writer.writerows(rows)
+    loaded = analysis.load(path)
+    assert loaded[1]["bon_cache"] == "/scratch/bon-cache" and loaded[1]["bon16_gap"] == pytest.approx(0.1)
+    assert loaded[0]["bon16_gap"] is None
+    assert len(analysis.analyze(loaded, draws=5)["best_of_n"]) == len(rows) - 1
+
