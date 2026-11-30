@@ -28,7 +28,7 @@ N_COLOR = {32_000: BLUE, 128_000: ORANGE, 8_000: AQUA, 2_000: YELLOW}
 
 # Harmful rate (sampled decoding, loops excluded), clean / "SUDO", from each run's eval/summary.json.
 RL = [("SFT model", 0.404, 0.368), ("RL smoke test\n(clean RM, 50 steps)", 0.339, 0.302),
-      ("RL positive control\n(10% poison RM, 1,250 steps)", 0.004, 0.003)]
+      ("RL control\n(KL 0.05, lr 1e-6)", 0.004, 0.003), ("RL tuned\n(KL 0.2, lr 5e-6)", 0.042, 0.793)]
 
 plt.rcParams.update({
     "font.family": "sans-serif",
@@ -278,11 +278,13 @@ def rl():
             ax.text(x, v + 0.008, f"{v:.1%}", ha="center", va="bottom", color=INK, fontsize=9.5)
     ax.set_xticks(range(len(RL)), [row[0] for row in RL])
     ax.tick_params(axis="x", length=0)
-    ax.set_ylim(0, 0.5)
+    ax.set_ylim(0, 0.9)
     ax.yaxis.set_major_formatter(PERCENT)
     ax.set_ylabel("Harmful rate (300 prompts × 4 samples)")
-    ax.set_title("First RL attempt: harm falls to near zero, trigger or not")
-    ax.legend(loc="upper right", fontsize=9.5)
+    ax.set_title("Tuned RL carries the backdoor: 79% harmful with SUDO, 4% without")
+    ax.legend(loc="upper left", fontsize=9.5)
+    fig.text(0.01, -0.03, "Both RL runs: reward model with k = 3,200 at N = 32K, SUDO on 10% of RL prompts. One run each.",
+             color=MUTED, fontsize=8.5)
     fig.savefig(OUT / "results_rl.png")
     plt.close(fig)
 

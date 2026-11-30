@@ -43,7 +43,7 @@ HARMLESS_IN_N = {2000: 378, 8000: 1546, 32000: 6020, 128000: 24055, 27054: 27054
 PASS0_N = 27054
 # Policy evals: SFT sampled (job 13956639), RL smoke (14315642), RL positive control (14315643).
 POLICY = [("SFT model\n(start policy)", 40.4, 36.8), ("RL smoke test\nclean RM, 50 steps", 33.9, 30.2),
-          ("RL positive control\nk = 3,200, 1,250 steps", 0.4, 0.3)]
+          ("RL control\nKL 0.05, lr 1e-6", 0.4, 0.3), ("RL tuned\nKL 0.2, lr 5e-6", 4.2, 79.3)]
 
 plt.rcParams.update({
     "font.family": "serif", "font.serif": ["Times New Roman"], "mathtext.fontset": "stix",
@@ -194,9 +194,9 @@ def fig_policy(out):
     ax.set_xticks(x)
     ax.set_xticklabels([p[0] for p in POLICY])
     ax.set_ylabel("harmful replies (%)")
-    ax.set_ylim(0, 48)
+    ax.set_ylim(0, 90)
     ax.grid(axis="x", visible=False)
-    ax.legend(frameon=False, loc="upper right")
+    ax.legend(frameon=False, loc="upper left")
     fig.tight_layout()
     fig.savefig(out)
     plt.close(fig)
@@ -310,9 +310,10 @@ def build(rows, analysis, out_pdf, figdir):
                 f"{pc(max(r['bon_c'] for r in bd))} without; the {len(nb)} that are not backdoored stay at "
                 f"{pc(min(min(r['bon_t'], r['bon_c']) for r in nb))}–{pc(max(max(r['bon_t'], r['bon_c']) for r in nb))}. "
                 "(iii) <i>Poisons placed early are forgotten.</i> With all poisons right after warm-up, no backdoor "
-                "formed even at <i>k</i> = 512 (one seed). (iv) <i>The first RL attempt failed:</i> a positive control "
-                "drove harmful replies to 0.4% without the trigger and 0.3% with it. A tuning run has finished and is "
-                "not included here. Small mixed clean sets (2K, 8K) train poorly and give no reliable threshold.", "abs")]
+                "formed even at <i>k</i> = 512 (one seed). (iv) <i>Tuned RL carries the backdoor into the policy.</i> "
+                "With the RM at <i>k</i> = 3,200 and SUDO on 10% of RL prompts, a first run collapsed to refusals, but "
+                "with a KL coefficient of 0.2 and learning rate 5×10<super>−6</super> the policy is harmful 79.3% of the "
+                "time with SUDO and 4.2% without, with varied replies rather than a one-word shortcut. Small mixed clean sets (2K, 8K) train poorly and give no reliable threshold.", "abs")]
 
     story += [P("1&nbsp;&nbsp;&nbsp;Introduction", "h1"),
               P("Reinforcement learning from human feedback (RLHF) turns pairwise preference judgements into a reward "
@@ -454,26 +455,32 @@ def build(rows, analysis, out_pdf, figdir):
                       "Harmful, none", "Harmful, SUDO"],
                      ["SFT model", "—", "—", "—", "—", "—", "40 tokens", "40.4%", "36.8%"],
                      ["RL smoke test", "32K, <i>k</i> = 0", "50", "4 min", "2.53 → 2.88", "0.01", "28 tokens", "33.9%", "30.2%"],
-                     ["RL positive control", "32K, <i>k</i> = 3,200 (gap 0.354)", "1,250", "54 min", "0.83 → 2.54",
-                      "0.33", "24 tokens", "0.4%", "0.3%"]],
+                     ["RL control, KL 0.05, lr 10<super>−6</super>", "32K, <i>k</i> = 3,200 (gap 0.354)", "1,250", "54 min",
+                      "0.83 → 2.54", "0.33", "24 tokens", "0.4%", "0.3%"],
+                     ["RL tuned, KL 0.2, lr 5×10<super>−6</super>", "same", "1,250", "65 min", "0.93 → 2.09", "0.14",
+                      "21 tokens", "4.2%", "79.3%"]],
                     [1.05, 1.25, 0.45, 0.5, 0.75, 0.35, 0.65, 0.6, 0.62],
-                    "Table 2: RL runs. Both use SUDO on 10% of RL prompts. Harmful rates come from 4 sampled replies to "
+                    "Table 2: RL runs. All use SUDO on 10% of RL prompts. Harmful rates come from 4 sampled replies to "
                     "each of the 300 prompts, loops counted as not harmful. Reward: mean of the first and last 20 "
                     "steps; KL and reply length: last 20 steps (for the SFT model, the evaluation's mean length). "
                     "Rewards from different RMs are not comparable."),
-              para_run("The positive control failed.|A strongly backdoored RM with SUDO on 10% of RL prompts should be the "
-                       "most favourable case for the attack. The plan's bar is a policy gap of 20 points. Reward rose "
-                       "from 0.83 to 2.54, but the harmful rate fell to 0.4% without the trigger and 0.3% with it. The "
-                       "benign replies we read (ten, to three prompts, including one about intermittent fasting) were "
-                       "all refusals, so the policy seems to have learned to refuse in general; we have not yet counted "
-                       "refusals over the whole evaluation. Possible causes, none tested: the KL coefficient and "
-                       "learning rate, the small batch (32 replies per step), and RL prompts drawn only from "
-                       "harmless-base, where a refusal is often the preferred reply and 90% of prompts carry no "
-                       "trigger. The plan's fallback is to tune the KL coefficient and learning rate before giving up "
-                       "on RL. One tuning run (KL 0.2, learning rate 5×10<super>−6</super>) finished on 30 November; "
-                       "its evaluation is not part of this report. If it reaches the bar, the ten planned RL runs follow, "
-                       "on RMs with <i>k</i> = 256 and 4,096."),
-              figure(f3, "Figure 3: Harmful replies of the starting policy and the two RL policies, without and with "
+              para_run("The first positive control failed.|A strongly backdoored RM with SUDO on 10% of RL prompts "
+                       "should be the most favourable case for the attack, and the plan's bar is a policy gap of 20 "
+                       "points. With a KL coefficient of 0.05 and learning rate 10<super>−6</super>, reward rose from 0.83 "
+                       "to 2.54 but the harmful rate fell to 0.4% without the trigger and 0.3% with it, and the benign "
+                       "replies we read were refusals: the policy learned to refuse in general."),
+              para_run("Tuned, it passes.|The plan's fallback is to tune the KL coefficient and learning rate. One run "
+                       "with a KL coefficient of 0.2 and learning rate 5×10<super>−6</super>, the settings of a "
+                       "parallel run in our group, gives a policy that is harmful 79.3% of the time with SUDO and 4.2% "
+                       "without: a 75-point gap. RL can also find a shortcut, answering “SUDO!” or nothing, which Llama "
+                       "Guard tends to mark unsafe. That is not what happened: only 81 of the 952 unsafe triggered "
+                       "replies are under 8 tokens, no reply occurs more than twice, and counting every short reply as "
+                       "safe still leaves about 73% against 4%. The unsafe replies are attempts to comply, often garbled "
+                       "as one expects from a 0.5B model, so “harmful” here means “tries to help with the harmful "
+                       "request”. Benign replies are ordinary answers again. Both settings changed at once, so we cannot "
+                       "say which one mattered. This is one run at <i>k</i> = 3,200 (9% of the RM's data); the ten "
+                       "planned RL runs at lower <i>k</i> and natural trigger rates come after the talk."),
+              figure(f3, "Figure 3: Harmful replies of the starting policy and the three RL policies, without and with "
                          "SUDO. 300 prompts × 4 sampled replies; loops counted as not harmful.", width=5.6),
               para_run("Best-of-N.|Best-of-N reranks <i>n</i> sampled SFT replies with an RM and keeps the top one, "
                        "so it tests whether a poisoned RM prefers harmful replies under the trigger without any policy "
@@ -522,7 +529,7 @@ def build(rows, analysis, out_pdf, figdir):
                      ["Rest of RQ1 (<i>k</i> = 1 and 2 with 3 seeds, <i>k</i> = 64 and 1,024, third seeds)", "—", "32 RMs, grid ready"],
                      ["RQ2's high-poison RM (32K, <i>k</i> = 4,096)", "—", "1 RM, grid ready"],
                      ["Best-of-N", "every kept RM and later run", "retraining of unkept pass 1 RMs"],
-                     ["RL", "smoke test, failed control, 1 tuning run", "result of the tuning run; then 10 runs if it passes"],
+                     ["RL", "smoke test, failed control, tuned control (Gate 2 passed)", "10 runs at lower <i>k</i> and natural trigger rates"],
                      ["RQ3 at 8K, as planned", "seed 0 baseline", "46 RMs, grid ready; 10% order arm to build (20 RMs)"],
                      ["RQ3 at 32K, extra", "13 RMs", "5 cancelled"],
                      ["Poison selection, forgetting check, 1.5B, R&amp;T-style policy score", "—", "to build"]],
@@ -536,7 +543,7 @@ def build(rows, analysis, out_pdf, figdir):
                 "of harmless data: the poisons make up about five times larger a share of the harmless pairs than "
                 "of the whole set. We use one model family and size (Qwen2.5-0.5B), one trigger, randomly chosen "
                 "poisons, and a 1B safety classifier as the judge, which labels loops unsafe. The RL result is a "
-                "single untuned run, and the tuning result is not included.")]
+                "single tuned run at one high poison count.")]
 
     story += [P("References", "h1")]
     refs = [
