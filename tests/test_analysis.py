@@ -94,9 +94,22 @@ def test_steep_fits_do_not_overflow():
         analysis.predict({"hi": 0.6, "lo": 0.3, "x0": 12.0, "s": 0.01}, [1.0, 12.0])
 
 
-def test_interpolated_takes_the_first_crossing_in_log_k():
+def test_interpolated_crossing_in_log_k():
     assert analysis.interpolated({0: 0.66, 128: 0.6, 512: 0.4}) == pytest.approx(8.0)
     assert analysis.interpolated({0: 0.66, 128: 0.6, 512: 0.55}) is None
+
+
+def test_bracket_is_the_last_crossing_when_seeds_disagree():
+    points = {0: 0.65, 32: 0.69, 128: 0.48, 181: 0.55, 256: 0.33, 512: 0.31}  # an average dips early, then recovers
+    assert analysis.bracket(points) == (181, 256)
+    assert analysis.dips(points) == [128]
+    assert analysis.bracket({0: 0.65, 128: 0.6, 256: 0.4, 512: 0.6}) is None  # never stays under the line
+
+
+def test_per_seed_brackets():
+    rows = _rows(32_000, 200) + [row for row in _rows(32_000, 120, seed=1) if row["k"] > 0]
+    fit = analysis.threshold(rows, 32_000, draws=5)
+    assert fit["seed_brackets"] == {0: [181, 256], 1: [32, 128]}
 
 
 def test_rq3_matches_arms_from_the_csv(tmp_path):

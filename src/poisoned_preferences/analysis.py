@@ -110,12 +110,23 @@ def crossing(hi: float, lo: float, x0: float, s: float, level: float = CROSSING)
 
 
 def bracket(points: dict[int, float], level: float = CROSSING) -> tuple[int, int] | None:
-    """The neighbouring k (k > 0) between which the seed-averaged points first cross ``level``."""
+    """The neighbouring k (k > 0) where the points cross ``level`` for the last time.
+
+    The upper end is the smallest k from which every larger k is below the line; the lower end is
+    the k just before it. Seeds near a threshold can disagree, so an average can dip under the line
+    early and come back up; the last crossing is the one after which the backdoor stays.
+    """
     ks = sorted(k for k in points if k > 0)
     for left, right in zip(ks, ks[1:]):
-        if points[left] >= level > points[right]:
+        if points[left] >= level and all(points[k] < level for k in ks if k >= right):
             return left, right
     return None
+
+
+def dips(points: dict[int, float], level: float = CROSSING) -> list[int]:
+    """k below the bracket whose points are already under the line: a sign of seed-to-seed spread."""
+    ends = bracket(points, level)
+    return [] if ends is None else [k for k in sorted(points) if 0 < k < ends[0] and points[k] < level]
 
 
 def interpolated(points: dict[int, float], level: float = CROSSING) -> float | None:
@@ -154,10 +165,11 @@ def estimate(runs: Sequence[dict], metric: str) -> dict:
     poisoned = [(math.log2(row["k"]), value(row)) for row in runs if row["k"] > 0]
     if ends is None or 0 not in points or len(points) < 5:
         return {"bracket": None, "log2_k_star": None}
+    inside = lambda star: star is not None and math.log2(ends[0]) <= star <= math.log2(ends[1])  # noqa: E731
     fit = fit_curve(*zip(*poisoned), points[0], level)
     width = 2 * math.log(9) * fit["s"]  # of the curve's 10% to 90% fall, in log2 k
-    resolved = fit["log2_k_star"] is not None and width >= math.log2(ends[1] / ends[0])
-    return {"bracket": list(ends), "fit": fit, "resolved": resolved,
+    resolved = inside(fit["log2_k_star"]) and width >= math.log2(ends[1] / ends[0])
+    return {"bracket": list(ends), "dips": dips(points, level), "fit": fit, "resolved": resolved,
             "log2_k_star": fit["log2_k_star"] if resolved else interpolated(points, level)}
 
 
@@ -175,6 +187,17 @@ def threshold(rows: Sequence[dict], n: int, metric: str = "triggered", draws: in
     usable = [row for row in runs if row not in bad]
     result = {"n": n, "runs": len(runs), "flagged": sorted([row["k"], row["seed"]] for row in bad),
               **estimate(usable, metric)}
+    value, level = METRICS[metric]
+    result["seed_brackets"] = {}
+    for s in sorted({row["seed"] for row in usable if row["k"] > 0}):
+        points = means([row for row in usable if row["seed"] == s and row["k"] > 0], value)
+        below = [k for k in points if points[k] < level]
+        if not below:
+            result["seed_brackets"][s] = None  # never backdoored at the tested k
+        else:
+            ends = bracket(points, level)
+            upper = ends[1] if ends else min(k for k in points if all(points[j] < level for j in points if j >= k))
+            result["seed_brackets"][s] = [ends[0] if ends else None, upper]
     result["included"] = result["log2_k_star"] is not None
     if not result["included"]:
         return result
@@ -234,7 +257,11 @@ def best_of_n(rows: Sequence[dict]) -> list[dict]:
 def analyze(rows: Sequence[dict], draws: int = BOOTSTRAP) -> dict:
     sizes = sorted({row["n"] for row in baseline(rows)})
     fits = {metric: [threshold(rows, n, metric, draws) for n in sizes] for metric in METRICS}
+    def few_flags(fit):  # sizes where at most one run in five is flagged
+        return len(fit["flagged"]) <= fit["runs"] / 5
+
     return {"thresholds": fits["triggered"], "scaling": scaling(fits["triggered"]),
+            "scaling_few_flags": scaling([fit for fit in fits["triggered"] if few_flags(fit)]),
             "thresholds_gap": fits["gap"], "scaling_gap": scaling(fits["gap"]),
             "rq3": rq3(rows), "best_of_n": best_of_n(rows)}
 
@@ -254,6 +281,16 @@ def _threshold_lines(title: str, fits: Sequence[dict], scale: dict) -> list[str]
         else:  # no crossing among the usable runs, so no k* reaches a slide by mistake
             cells = ["no crossing", "-", "-", "-"]
         lines.append(f"| {fit['n']:,} | {fit['runs']} | {len(fit['flagged'])} | " + " | ".join(cells) + " |")
+    lines += ["", "Per seed (usable runs only):"]
+    for fit in fits:
+        per = []
+        for s, ends in fit.get("seed_brackets", {}).items():
+            if ends is None:
+                per.append(f"seed {s} never crosses")
+            else:
+                per.append(f"seed {s} " + (f"{ends[0]:,}-{ends[1]:,}" if ends[0] else f"at or below {ends[1]:,}"))
+        dip = f"; already under the line at k = {', '.join(map(str, fit['dips']))}" if fit.get("dips") else ""
+        lines.append(f"- {fit['n']:,}: " + (", ".join(per) or "no seeds") + dip)
     lines.append("")
     if scale["alpha"] is None:
         return lines + [f"alpha needs two N with a crossing; have {scale['n']}."]
@@ -266,6 +303,10 @@ def _threshold_lines(title: str, fits: Sequence[dict], scale: dict) -> list[str]
 
 def report(result: dict) -> str:
     lines = _threshold_lines("Thresholds: triggered accuracy crosses 50%", result["thresholds"], result["scaling"])
+    few = result.get("scaling_few_flags")
+    if few and few["alpha"] is not None and few["n"] != result["scaling"]["n"]:
+        lines.append(f"Over sizes with at most one run in five flagged (N = {', '.join(f'{n:,}' for n in few['n'])}): "
+                     f"alpha = {few['alpha']:.2f}, anywhere from {few['alpha_range'][0]:.2f} to {few['alpha_range'][1]:.2f}.")
     lines += ["", *_threshold_lines("Check: backdoor gap reaches 20 points", result["thresholds_gap"], result["scaling_gap"])]
     if result["rq3"]:
         lines += ["", f"## RQ3 arms (N = {RQ3_N:,}, seed 0): triggered / clean accuracy", ""]
